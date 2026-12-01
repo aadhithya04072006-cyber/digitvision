@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DigitVision · Handwriting Recognition</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<nav><div class="wrap">
+  <a class="brand" href="#top"><span class="logo">D</span>DigitVision</a>
+  <a class="link" href="#demo">Live Demo</a>
+</div></nav>
+
+<header class="hero" id="top"><div class="wrap">
+  <h1>Write it by hand.<br><span>Watch it become text.</span></h1>
+  <p class="lead">Handwritten digit and letter recognition with a Convolutional Neural Network built in PyTorch and served by Flask.</p>
+</div></header>
+
+<main class="wrap" id="demo">
+  <div class="demo">
+    <section class="card">
+      <h3>Drawing board</h3>
+      <div class="row">
+        <button class="btn on" id="mDigits">Digits 0–9</button>
+        <button class="btn" id="mLetters">Letters A–Z</button>
+      </div>
+      <canvas id="can" width="800" height="400" aria-label="Drawing board"></canvas>
+      <div class="row">
+        <button class="btn primary" id="go">Predict</button>
+        <button class="btn" id="undo">Undo</button>
+        <button class="btn" id="clear">Clear</button>
+      </div>
+      <p class="hint">Write large, on one line, with a small gap between characters. Leave a wide gap for a space. Use capital letters for best results.</p>
+    </section>
+    <section class="card" aria-live="polite">
+      <h3>Prediction</h3>
+      <div id="result"></div>
+      <div id="words"></div>
+      <p id="msg">Draw something, then press Predict.</p>
+      <div id="chars"></div>
+    </section>
+  </div>
+  <section class="card maps" id="maps">
+    <h3>What the first layer sees (first character)</h3>
+    <img id="mapsImg" alt="Feature maps of the first convolutional layer">
+  </section>
+</main>
+
+<footer>DigitVision · PyTorch + Flask</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const can = $('can'), ctx = can.getContext('2d');
+let strokes = [], current = null, mode = 'digits', ticket = 0;
+
+function redraw(){
+  ctx.clearRect(0,0,can.width,can.height);
+  ctx.lineWidth = 18; ctx.lineCap = ctx.lineJoin = 'round';
+  ctx.strokeStyle = ctx.fillStyle = '#1e1b3a';
+  for(const s of strokes){
+    ctx.beginPath();
+    if(s.length === 1){ ctx.arc(s[0].x, s[0].y, 9, 0, 7); ctx.fill(); continue; }
+    ctx.moveTo(s[0].x, s[0].y); s.slice(1).forEach(p => ctx.lineTo(p.x, p.y)); ctx.stroke();
+  }
+}
+function pos(e){
+  const r = can.getBoundingClientRect();
+  return {x:(e.clientX-r.left-can.clientLeft)*can.width/can.clientWidth,
+          y:(e.clientY-r.top-can.clientTop)*can.height/can.clientHeight};
+}
+can.addEventListener('pointerdown', e => { can.setPointerCapture(e.pointerId); current=[pos(e)]; strokes.push(current); reset(); redraw(); });
+can.addEventListener('pointermove', e => { if(current){ current.push(pos(e)); redraw(); } });
+['pointerup','pointercancel'].forEach(t => can.addEventListener(t, () => current = null));
+
+function reset(text='Press Predict when you are ready.'){
+  ticket++;
+  $('result').textContent = $('words').textContent = '';
+  $('chars').innerHTML = ''; $('maps').style.display = 'none';
+  say(text);
+  $('go').disabled = false; $('go').textContent = 'Predict';
+}
+function say(text, kind=''){ $('msg').textContent = text; $('msg').className = kind; }
+
+const ONES=['Zero','One','Two','Three','Four','Five','Six','Seven','Eight','Nine','Ten','Eleven','Twelve','Thirteen','Fourteen','Fifteen','Sixteen','Seventeen','Eighteen','Nineteen'];
+const TENS=['','','Twenty','Thirty','Forty','Fifty','Sixty','Seventy','Eighty','Ninety'];
+function below1000(x){ const s=[]; if(x>=100){ s.push(ONES[Math.floor(x/100)],'Hundred'); x%=100; }
+  if(x>=20) s.push(TENS[Math.floor(x/10)]+(x%10?'-'+ONES[x%10]:'')); else if(x>0) s.push(ONES[x]); return s.join(' '); }
+function numWords(str){
+  // very long numbers and leading zeros are read digit by digit
+  if(str.length>9 || (str.length>1 && str[0]==='0')) return [...str].map(c=>ONES[+c]).join(' ');
+  const n=+str; if(!n) return 'Zero';
+  const m=Math.floor(n/1e6), t=Math.floor(n%1e6/1e3), r=n%1e3, out=[];
+  if(m) out.push(below1000(m),'Million'); if(t) out.push(below1000(t),'Thousand'); if(r) out.push(below1000(r));
+  return out.join(' ');
+}
+
+function show(data){
+  const text = data.chars.map(c => (c.space?' ':'') + c.top[0].char).join('');
+  $('result').textContent = text;
+  if(mode==='digits') $('words').textContent = text.split(' ').map(numWords).join(', ');
+  let unsure = 0;
+  for(const c of data.chars){
+    const [best, ...rest] = c.top, low = best.p < 70; unsure += low;
+    const el = document.createElement('div'); el.className = 'char' + (low?' low':'');
+    el.innerHTML = `<img src="data:image/png;base64,${c.image}" alt="what the model sees"><b>${best.char}</b><small>${best.p}%</small><small>or ${rest.map(r=>r.char).join(', ')}</small>`;
+    $('chars').appendChild(el);
+  }
+  say(unsure ? 'Not fully sure about the highlighted ones. Check them, or write them again more clearly.' : 'Confident reading.', unsure?'warn':'ok');
+  $('mapsImg').src = 'data:image/png;base64,' + data.maps; $('maps').style.display = 'block';
+}
+
+$('go').onclick = async () => {
+  if(!strokes.length){ say('Please draw something first.', 'warn'); return; }
+  reset('Reading your handwriting…');
+  const mine = ticket;
+  $('go').disabled = true; $('go').textContent = 'Reading…';
+  try{
+    const r = await fetch("{{ url_for('process') }}?mode=" + mode, {method:'POST', body:can.toDataURL()});
+    const data = await r.json();
+    if(mine !== ticket) return;
+    data.error ? say(data.error, 'bad') : show(data);
+  }catch(err){
+    if(mine === ticket) say('Could not reach the server. Is app.py running?', 'bad');
+  }
+  if(mine === ticket){ $('go').disabled = false; $('go').textContent = 'Predict'; }
+};
+function clearAll(){ strokes=[]; current=null; redraw(); reset('Draw something, then press Predict.'); }
+$('clear').onclick = clearAll;
+$('undo').onclick = () => { strokes.pop(); redraw(); reset(); };
+function setMode(m){ mode=m; $('mDigits').classList.toggle('on', m==='digits'); $('mLetters').classList.toggle('on', m==='letters'); clearAll(); }
+$('mDigits').onclick = () => setMode('digits');
+$('mLetters').onclick = () => setMode('letters');
+</script>
+</body>
+</html>
